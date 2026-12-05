@@ -202,6 +202,22 @@ if [ -n "$SPARKS_CSV" ]; then
     echo "FATAL: Full-Precision DeepSeek-V4.1 (476 GB) needs >= 4 merged DGX Sparks (got ${#NODES[@]})." >&2
     exit 2
   }
+  # run_friend_eval uses one TP rank per Spark unless --tp is forwarded. The dsv41_loop plugin only works at TP 1, 2, 4
+  # or 8; any other size fails at bind time, i.e. after the 476 GB download and sync below.
+  SPARK_TP="${#NODES[@]}"
+  for ((i = 0; i + 1 < ${#EVAL_ARGS[@]}; i++)); do
+    if [ "${EVAL_ARGS[$i]}" = "--tp" ] && [ "${EVAL_ARGS[$((i + 1))]}" != "auto" ]; then
+      SPARK_TP="${EVAL_ARGS[$((i + 1))]}"
+    fi
+  done
+  case "$SPARK_TP" in
+    1|2|4|8) ;;
+    *)
+      echo "FATAL: tensor-parallel size $SPARK_TP is not supported: the dsv41_loop plugin only works at TP 1, 2, 4 or 8." >&2
+      echo "       Use 4 or 8 Sparks, or forward an explicit size, e.g. '--sparks <${#NODES[@]} hosts> -- 2-3 --tp 4'." >&2
+      exit 2
+      ;;
+  esac
   HEAD_HOST="${NODES[0]}"
   HEAD_IP="$(resolve_ipv4 "$HEAD_HOST")"
   log "Bootstrapping ${#NODES[@]}-Spark cluster (head=$HEAD_HOST [$HEAD_IP], workers=${NODES[*]:1})..."

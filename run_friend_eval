@@ -664,6 +664,19 @@ else
     EXTRA_DIST=(--distributed-executor-backend ray)
   fi
 
+  # The dsv41_loop plugin only shards at TP 1, 2, 4 or 8; any other size fails at bind time, after the model has loaded.
+  # Depth-1 (stock) cells bind nothing, so a stock-only run is not restricted here.
+  if [ "$D_END" -gt 1 ]; then
+    case "$VLLM_TP" in
+      1|2|4|8) ;;
+      *)
+        echo "FATAL: tensor-parallel size $VLLM_TP is not supported: the dsv41_loop plugin only works at TP 1, 2, 4 or 8." >&2
+        echo "       Pass a supported size no larger than your GPU count, e.g. --tp 4." >&2
+        exit 2
+        ;;
+    esac
+  fi
+
   # Detect unified-memory DGX Spark (128 GB = ~119 GiB MemTotal shared between CPU & GPU!):
   # At TP=4, DeepSeek-V4.1 has TWO Engram layers totaling 47.2 GiB/rank if cpu_offload=true (which + 78 GiB weights OOMs 128 GB!).
   # On <200 GiB unified-RAM nodes at TP<8, use disk_offload=true (reads Engram from NVMe via preadv) + 0.80 util!
