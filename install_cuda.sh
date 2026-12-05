@@ -149,10 +149,18 @@ unset PYTORCH_CUDA_ALLOC_CONF
 export VLLM_RAY_EXTRA_ENV_VAR_PREFIXES_TO_COPY="DSV41_LOOP_,CUDA_,NCCL_,GLOO_,TP_,TORCH_,FLASHINFER_"
 export VLLM_RAY_EXTRA_ENV_VARS_TO_COPY="DSV41_LOOP_DIR,DSV41_LOOP_DEPTH,DSV41_LOOP_ZERO,DSV41_LOOP_CD_OMEGA,DSV41_LOOP_CD_REF,DSV41_LOOP_ANCHOR_ONLY,DSV41_LOOP_CONTROL_T1,DSV41_LOOP_DISABLE_LORA,CUDA_HOME,CUDA_PATH,LIBRARY_PATH,LD_LIBRARY_PATH,PATH"
 
-export DSV41_LOOP_DIR="\${LOOP_CKPT:-$REPO_DIR}"
-export DSV41_LOOP_DEPTH="\${LOOP_DEPTH:-3}"
-export DSV41_LOOP_CD_OMEGA="\${LOOP_CD_OMEGA:-0.3}"
-export DSV41_LOOP_CD_REF="\${LOOP_CD_REF:-prev}"
+# Precedence: LOOP_* given to this launcher > DSV41_LOOP_* already exported in the shell > installer default.
+export DSV41_LOOP_DIR="\${LOOP_CKPT:-\${DSV41_LOOP_DIR:-$REPO_DIR}}"
+export DSV41_LOOP_DEPTH="\${LOOP_DEPTH:-\${DSV41_LOOP_DEPTH:-3}}"
+export DSV41_LOOP_CD_OMEGA="\${LOOP_CD_OMEGA:-\${DSV41_LOOP_CD_OMEGA:-0.3}}"
+export DSV41_LOOP_CD_REF="\${LOOP_CD_REF:-\${DSV41_LOOP_CD_REF:-prev}}"
+# Ablation flags are read by the plugin straight from the environment; say so when one is inherited from the shell.
+for abl in DSV41_LOOP_CONTROL_T1 DSV41_LOOP_ANCHOR_ONLY; do
+  if [ -n "\${!abl:-}" ] && [ "\${!abl}" != "0" ]; then
+    echo "[dsv41-vllm-serve] WARNING: \$abl=\${!abl} is set in this shell and will be passed to the server." >&2
+    echo "[dsv41-vllm-serve] WARNING: that is an ablation arm, not the normal looped model; 'unset \$abl' unless intended." >&2
+  fi
+done
 
 MODEL="\${HF_MODEL_DIR:-$MODEL_TARGET}"
 PORT="\${PORT:-8000}"
@@ -175,6 +183,7 @@ fi
 
 echo "[dsv41-vllm-serve] Serving Looped DeepSeek-V4.1-Flash-1017 (CUDA Graphs ON) on http://0.0.0.0:\$PORT/v1"
 echo "  model=\$MODEL | adapter=\$(basename "\$DSV41_LOOP_DIR") | depth=\$DSV41_LOOP_DEPTH | omega=\$DSV41_LOOP_CD_OMEGA | TP=\$TP_SIZE | engram=\$ENGRAM"
+echo "  effective loop env: DSV41_LOOP_DIR=\$DSV41_LOOP_DIR DSV41_LOOP_DEPTH=\$DSV41_LOOP_DEPTH DSV41_LOOP_CD_OMEGA=\$DSV41_LOOP_CD_OMEGA DSV41_LOOP_CD_REF=\$DSV41_LOOP_CD_REF"
 exec "$VLLM_BIN" serve "\$MODEL" \\
   --served-model-name "deepseek-v41-flash-1017" \\
   --host "\${HOST:-0.0.0.0}" --port "\$PORT" \\
