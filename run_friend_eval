@@ -768,8 +768,9 @@ PY
 
     # Verify all TP ranks actually bound the dsv41_loop adapter when depth > 1 (zero chance of silent stock T=1 fallback!)
     if [ "$d" -gt 1 ]; then
-      bound_cnt=$(grep -c "dsv41_loop: bound weights on tp_rank=" "$out_dir/vllm.log" 2>/dev/null || echo 0)
-      if [ "${bound_cnt:-0}" -lt "$VLLM_TP" ]; then
+      bound_cnt=$(grep -c "dsv41_loop: bound weights on tp_rank=" "$out_dir/vllm.log" 2>/dev/null || true)
+      bound_cnt="${bound_cnt:-0}"
+      if [ "$bound_cnt" -lt "$VLLM_TP" ]; then
         log "FATAL: Expected $VLLM_TP TP ranks to bind dsv41_loop weights, but saw $bound_cnt in $out_dir/vllm.log!"
         grep "dsv41_loop" "$out_dir/vllm.log" || true
         kill -TERM "$spid" 2>/dev/null || true

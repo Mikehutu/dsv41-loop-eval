@@ -136,13 +136,57 @@ fi
 
 mkdir -p "$INSTALL_DIR" "$BIN_LINK_DIR"
 
-# 4. Download loop adapter + sushi bundle (~611 MiB) and verify binary runs BEFORE pulling 300+ GB of weights!
+# 4. Download loop adapter + sushi bundle (~611 MiB) and sync v41-000060 Open-Channel adapter (~120 MiB)
 KIT_ROOT="$INSTALL_DIR/dsv41-loop-friend-eval-kit"
 if [ ! -f "$KIT_ROOT/adapters/r5a-000300/loop.json" ]; then
   echo "[dsv41-loop] Downloading Looped DeepSeek-V4.1 adapter + sushi bundle to $INSTALL_DIR..."
   curl -fL "$KIT_URL" | tar xz -C "$INSTALL_DIR"
 fi
 xattr -dr com.apple.quarantine "$KIT_ROOT/bin/darwin-arm64" 2>/dev/null || true
+
+# Fetch Open-Channel v41-000060 (6 small files, ~120 MB) directly from HF so Mac users get v4.1 by default (zero Python needed!)
+V41_DIR="$KIT_ROOT/adapters/v41-000060"
+V41_BASE_URL="https://huggingface.co/sliderforthewin/Looped-DeepSeek-V4.1-Flash/resolve/main/checkpoints/v41-000060"
+V41_FILES=(
+  loop.json
+  entry.safetensors
+  core/adapter_config.json
+  core/adapter.safetensors
+  coda/adapter_config.json
+  coda/adapter.safetensors
+)
+has_v41_files() {
+  local rel
+  for rel in "${V41_FILES[@]}"; do
+    [ -s "$V41_DIR/$rel" ] || return 1
+  done
+  return 0
+}
+if ! has_v41_files; then
+  echo "[dsv41-loop] Downloading Open-Channel v41-000060 adapter (~120 MB) from Hugging Face..."
+  mkdir -p "$V41_DIR/core" "$V41_DIR/coda"
+  V41_OK=1
+  for rel in "${V41_FILES[@]}"; do
+    if [ ! -s "$V41_DIR/$rel" ]; then
+      if curl -fL --retry 3 -o "$V41_DIR/$rel.part" "$V41_BASE_URL/$rel"; then
+        mv "$V41_DIR/$rel.part" "$V41_DIR/$rel"
+      else
+        rm -f "$V41_DIR/$rel.part"
+        V41_OK=0
+        break
+      fi
+    fi
+  done
+  if [ "$V41_OK" != "1" ]; then
+    echo "[dsv41-loop] WARN: Could not fetch v41-000060; falling back to bundled r5a-000300." >&2
+  fi
+fi
+DEFAULT_ADAPTER="$KIT_ROOT/adapters/r5a-000300"
+DEFAULT_DEPTH="2"
+if has_v41_files; then
+  DEFAULT_ADAPTER="$V41_DIR"
+  DEFAULT_DEPTH="3"
+fi
 
 # Keep bundled run_friend_eval and lcb_eval.py synced with latest main script improvements
 if curl -fsSL "$RAW_EVAL_URL" -o "$KIT_ROOT/run_friend_eval.tmp" 2>/dev/null && [ -s "$KIT_ROOT/run_friend_eval.tmp" ]; then
@@ -228,8 +272,8 @@ cat > "$LAUNCHER" <<EOF
 set -euo pipefail
 SBIN="\${SUSHI_BIN:-$KIT_ROOT/bin/darwin-arm64/sushi/sushi}"
 PACK="\${STQ_PACK_DIR:-$STQ_PACK}"
-CKPT="\${LOOP_CKPT:-$KIT_ROOT/adapters/r5a-000300}"
-DEPTH="\${LOOP_DEPTH:-2}"
+CKPT="\${LOOP_CKPT:-$DEFAULT_ADAPTER}"
+DEPTH="\${LOOP_DEPTH:-$DEFAULT_DEPTH}"
 OMEGA="\${LOOP_CD_OMEGA:-0.3}"
 PORT="\${PORT:-11434}"
 BUDGET="\${SSD_BUDGET_GB:-$DEFAULT_BUDGET}"
@@ -262,7 +306,7 @@ echo ""
 echo "========================================================================"
 echo " Looped DeepSeek-V4.1-Flash-1017 installed! (${RAM_GB} GB Mac, macOS ${MACOS_VER})"
 echo "   Weights : $STQ_PACK"
-echo "   Adapter : $KIT_ROOT/adapters/r5a-000300 (R5-A@300, 12-layer loop)"
+echo "   Adapter : $DEFAULT_ADAPTER (depth=$DEFAULT_DEPTH; r5a-000300 also in $KIT_ROOT/adapters/)"
 echo "   Launcher: $LAUNCHER (ssd_budget=$DEFAULT_BUDGET)"
 echo ""
 echo " Connect from Browser, Claude Code, or OpenAI-compatible local agents:"
