@@ -157,10 +157,13 @@ export DSV41_LOOP_CD_REF="\${LOOP_CD_REF:-prev}"
 MODEL="\${HF_MODEL_DIR:-$MODEL_TARGET}"
 PORT="\${PORT:-8000}"
 TP_SIZE="\${TP:-$TP}"
-ENGRAM="\${ENGRAM_CONFIG:-$DEFAULT_ENGRAM}"
+# JSON defaults live in single-quoted variables: a literal {...} inside \${VAR:-...} ends the expansion at its first }
+DEFAULT_ENGRAM='$DEFAULT_ENGRAM'
+DEFAULT_COMP_CFG='{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY"}'
+ENGRAM="\${ENGRAM_CONFIG:-\$DEFAULT_ENGRAM}"
 UTIL="\${GPU_UTIL:-$DEFAULT_UTIL}"
 CTX="\${MAX_MODEL_LEN:-69632}"
-COMP_CFG="\${COMPILATION_CONFIG:-{\"mode\":0,\"cudagraph_mode\":\"FULL_DECODE_ONLY\"}}"
+COMP_CFG="\${COMPILATION_CONFIG:-\$DEFAULT_COMP_CFG}"
 
 EXTRA_ARGS=()
 if command -v ray >/dev/null 2>&1 && ray status >/dev/null 2>&1; then
