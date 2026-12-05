@@ -25,7 +25,11 @@ cleanup() {
     [ -n "$p" ] && kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null || true
   done
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+# A signal must end the run: a handler that only cleans up returns to the grid loop, which starts the next server.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 RANGE="2-3"
 if [ $# -gt 0 ] && [[ "$1" != --* ]]; then
