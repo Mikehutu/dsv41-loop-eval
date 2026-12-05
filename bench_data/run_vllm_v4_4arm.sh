@@ -311,7 +311,7 @@ start_server_with_mode() {
     if curl -sf http://127.0.0.1:8000/health >/dev/null 2>&1; then
       log "vLLM [$tag] READY in $((i*2))s (pid=$SRV_PID)"
       if [ -n "$ckdir" ] && { [ "$depth" -gt 1 ] || [ "$ctl_t1" = "1" ]; } && [ "$dis_lora" != "1" ]; then
-        bound_cnt=$(grep -c "dsv41_loop: bound weights on tp_rank=" "$R/logs/vllm_${tag}.log" 2>/dev/null || echo 0)
+        bound_cnt=$(grep -c "dsv41_loop: bound weights on tp_rank=" "$R/logs/vllm_${tag}.log" 2>/dev/null) || bound_cnt=0
         [ "${bound_cnt:-0}" -ge "$NGPU" ] || { log "FATAL: only $bound_cnt/$NGPU TP ranks bound dsv41_loop on $tag!"; return 1; }
       fi
       return 0

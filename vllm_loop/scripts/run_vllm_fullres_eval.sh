@@ -189,8 +189,8 @@ start_server() {
       log "vLLM server [$tag] READY in $((i*2))s"
       if [ "$depth" -gt 1 ]; then
         local bound_cnt
-        bound_cnt=$(grep -c "dsv41_loop: bound weights on tp_rank=" "$R/logs/vllm_${tag}.log" 2>/dev/null || echo 0)
-        if [ "${bound_cnt:-0}" -lt "$NGPU" ]; then
+        bound_cnt=$(grep -c "dsv41_loop: bound weights on tp_rank=" "$R/logs/vllm_${tag}.log" 2>/dev/null) || bound_cnt=0
+        if ! [ "${bound_cnt:-0}" -ge "$NGPU" ]; then
           log "FATAL: Expected $NGPU TP ranks to bind dsv41_loop weights, saw $bound_cnt!"
           grep "dsv41_loop" "$R/logs/vllm_${tag}.log" || true
           return 1
