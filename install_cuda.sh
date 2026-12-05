@@ -66,6 +66,16 @@ elif [ "$TP" = "auto" ]; then
   fi
 fi
 
+# The dsv41_loop plugin shards its LoRA groups only at TP 1, 2, 4 or 8. Any other size fails at bind time, after the model has loaded.
+case "$TP" in
+  1|2|4|8) ;;
+  *)
+    echo "ERROR: Tensor-parallel size TP=$TP is not supported: the dsv41_loop plugin only works at TP=1, 2, 4 or 8." >&2
+    echo "       Re-run with TP set to a supported size no larger than your GPU count, e.g. TP=4 or TP=8." >&2
+    exit 1
+    ;;
+esac
+
 if command -v nvidia-smi >/dev/null 2>&1; then
   VRAM_MIB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -d ' ' || echo 96000)
   if [ "${TP:-4}" -le 4 ] && [ "${VRAM_MIB:-96000}" -gt 0 ] && [ "${VRAM_MIB:-96000}" -lt 88000 ] && [ "${FORCE_TP:-0}" != "1" ]; then
@@ -165,6 +175,13 @@ done
 MODEL="\${HF_MODEL_DIR:-$MODEL_TARGET}"
 PORT="\${PORT:-8000}"
 TP_SIZE="\${TP:-$TP}"
+case "\$TP_SIZE" in
+  1|2|4|8) ;;
+  *)
+    echo "[dsv41-vllm-serve] ERROR: TP=\$TP_SIZE is not supported: the dsv41_loop plugin only works at tensor-parallel size 1, 2, 4 or 8." >&2
+    exit 2
+    ;;
+esac
 # JSON defaults live in single-quoted variables: a literal {...} inside \${VAR:-...} ends the expansion at its first }
 DEFAULT_ENGRAM='$DEFAULT_ENGRAM'
 DEFAULT_COMP_CFG='{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY"}'
