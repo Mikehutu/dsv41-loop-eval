@@ -178,7 +178,10 @@ def grade_livecodebench(item: dict, code: Optional[str], timeout_s: float = 12.0
         script_path = tf.name
     try:
         per_case_to = min(3.0, timeout_s)
-        deadline = time.perf_counter() + timeout_s
+        # On macOS, sandbox-exec adds ~0.45s spawn overhead per stdin subprocess; add only the spawn overhead
+        # so multi-case stdin problems don't false-TLE while slow O(N^2) solutions still match Linux budgets.
+        total_budget = (timeout_s + len(tests) * 0.6) if sys.platform == "darwin" else timeout_s
+        deadline = time.perf_counter() + total_budget
         for tc in tests:
             rem = deadline - time.perf_counter()
             if rem <= 0.1:
@@ -231,11 +234,33 @@ def _auth_headers(a):
     return h
 
 
+def _apply_effort(payload: dict, effort: Optional[str]) -> None:
+    """Attach reasoning_effort for both sushi (top-level string) and vLLM/DeepSeek-V4.1 (chat_template_kwargs).
+
+    vLLM's DeepSeek-V4.1 chat template ignores top-level `reasoning_effort` and reads
+    `chat_template_kwargs.reasoning_effort` (accepting numeric 25/50/75/100 or low/medium/high).
+    """
+    if not effort:
+        return
+    raw = str(effort).strip().lower()
+    if not raw:
+        return
+    if raw in ("off", "none", "0", "false"):
+        payload["reasoning_effort"] = "none"
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    elif raw.isdigit():
+        val = int(raw)
+        payload["reasoning_effort"] = str(val)
+        payload["chat_template_kwargs"] = {"enable_thinking": True, "reasoning_effort": val}
+    else:
+        payload["reasoning_effort"] = raw
+        payload["chat_template_kwargs"] = {"enable_thinking": True, "reasoning_effort": raw}
+
+
 def chat(server, model, prompt, a):
     payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": a.max_tokens,
                "temperature": a.temperature, "top_p": a.top_p, "seed": a.seed, "stream": False}
-    if a.effort:
-        payload["reasoning_effort"] = a.effort
+    _apply_effort(payload, a.effort)
     req = urllib.request.Request(server.rstrip("/") + "/chat/completions" if a.api_base else
                                  server.rstrip("/") + "/v1/chat/completions", data=json.dumps(payload).encode(),
                                  headers=_auth_headers(a))
@@ -243,8 +268,10 @@ def chat(server, model, prompt, a):
         return json.loads(r.read())
 
 
-def model_id(server):
-    with urllib.request.urlopen(server.rstrip("/") + "/v1/models", timeout=30) as r:
+def model_id(server, api_base=False, headers=None):
+    url = server.rstrip("/") + ("/models" if api_base else "/v1/models")
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=30) as r:
         data = json.loads(r.read())["data"]
     return data[0]["id"]
 
@@ -328,7 +355,7 @@ def main(argv=None):
             if res_f.exists() else set())
     pending = [it for it in items if it["question_id"] not in done]
     if pending:
-        model = a.model or model_id(a.server)
+        model = a.model or model_id(a.server, api_base=a.api_base, headers=_auth_headers(a))
         (out / f"config.{time.strftime('%Y%m%d-%H%M%S')}.json").write_text(
             json.dumps({**vars(a), "model": model, "n_items": len(items), "n_pending": len(pending)}, indent=1) + "\n")
     import threading
@@ -363,7 +390,7 @@ def main(argv=None):
             passed = grade_livecodebench(it, code)
             passed_lenient, lenient_src = lenient_pass(it, content, reasoning, passed)
         usage = (resp or {}).get("usage") or {}
-        rec = {"question_id": it["question_id"], "arm": a.arm, "difficulty": it["difficulty"],
+        rec = {"question_id": it["question_id"], "arm": a.arm, "effort": a.effort, "difficulty": it["difficulty"],
                "platform": it["platform"], "passed": bool(passed), "cap_hit": choice.get("finish_reason") == "length",
                "finish_reason": choice.get("finish_reason"), "completion_tokens": usage.get("completion_tokens"),
                "wall_s": round(wall, 1), "error": err, "content": content,

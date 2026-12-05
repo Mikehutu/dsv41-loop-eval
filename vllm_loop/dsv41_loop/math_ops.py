@@ -242,11 +242,16 @@ class WorkspaceEntryWeights:
     is_zero: bool
 
     def to(self, device: torch.device) -> WorkspaceEntryWeights:
+        def _mv(t: torch.Tensor) -> torch.Tensor:
+            # Copy out of file-backed safetensors mmap into anonymous RAM before H2D
+            # (prevents GB10 64K-page unified-memory cudaMemcpyHtoD stall on mmap slices).
+            return t.to(dtype=torch.float32).clone().contiguous().to(device=device)
+
         return WorkspaceEntryWeights(
-            gs=self.gs.to(device=device, dtype=torch.float32).contiguous(),
-            gm=self.gm.to(device=device, dtype=torch.float32).contiguous(),
-            a=self.a.to(device=device, dtype=torch.float32).contiguous(),
-            b=self.b.to(device=device, dtype=torch.float32).contiguous(),
+            gs=_mv(self.gs),
+            gm=_mv(self.gm),
+            a=_mv(self.a),
+            b=_mv(self.b),
             is_zero=self.is_zero,
         )
 
@@ -292,8 +297,8 @@ class LayerLoRA:
             if pair is None:
                 return None
             return (
-                pair[0].to(device=device, dtype=torch.float32).contiguous(),
-                pair[1].to(device=device, dtype=torch.float32).contiguous(),
+                pair[0].to(dtype=torch.float32).clone().contiguous().to(device=device),
+                pair[1].to(dtype=torch.float32).clone().contiguous().to(device=device),
             )
 
         return LayerLoRA(

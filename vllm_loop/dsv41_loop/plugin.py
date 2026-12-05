@@ -163,10 +163,12 @@ class ShardedLayerLoRA:
         self.lora_dtype = lora_dtype
 
         def mv_a(t: torch.Tensor) -> torch.Tensor:
-            return t.to(device=device, dtype=lora_dtype).contiguous()
+            # Copy out of file-backed safetensors mmap into anonymous RAM before H2D
+            # (prevents GB10 64K-page unified-memory cudaMemcpyHtoD stall on mmap slices).
+            return t.to(dtype=lora_dtype).clone().contiguous().to(device=device)
 
         def mv_b(t: torch.Tensor) -> torch.Tensor:
-            return (t.to(dtype=torch.float32) * self.scale).to(device=device, dtype=lora_dtype).contiguous()
+            return (t.to(dtype=torch.float32) * self.scale).to(dtype=lora_dtype).clone().contiguous().to(device=device)
 
         if raw.wq_a is not None and q_lora_rank is not None and raw.wq_a[1].shape[1] != q_lora_rank:
             raise ValueError(

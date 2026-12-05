@@ -38,6 +38,10 @@ SUITE="all33"
 BACKEND="auto"
 OMEGA="0.3"
 CD_MODE="both"   # both | off | on
+EFFORT_LIST="high"
+ENDPOINT=""
+ARM_LABEL=""
+CONCURRENCY_ARG=""
 WORKERS="auto"
 SHARD="1/1"
 MAX_TOKENS="32768"
@@ -75,13 +79,19 @@ Usage: ./run_friend_eval [DEPTH_RANGE] [OPTIONS]
   DEPTH_RANGE           Loop depth or range, e.g. `2-3` (default), `4-6`, `2`, `2-6`
 
 Options:
-  --ckpt <name|path>    Adapter checkpoint: auto (default: r5a-000300 > r5a-000250 > r4bp-000200),
-                        r5a-300, r5a-250, r4bp-200, or path to loop export dir
+  --ckpt <name|path>    Adapter checkpoint: auto (default: v41-000060 > r5a-000300 > r5a-000250 > r4bp-000200),
+                        v41, r5a-300, r5a-250, r4bp-200, or path to loop export dir
   --quant <tier>        Mac sushi STQ pack: 1.75bpw (default, 48GB+ Mac) or 2.7bpw (128GB–512GB Mac)
   --suite <name>        Problem suite: all33 (default: smoke4 + lcb_v6_20 + R13 deduplicated),
                         fast4 (4 fast baseline fails), smoke4 (4 hard), lcb20 (20), r13 (13), lcb60 (60)
   --cd <both|off|on>    Run LoopCD OFF + ON (`both`, default), OFF only (`off`), or ON only (`on`)
   --omega <float>       LoopCD omega when ON (default: 0.3)
+  --effort <list>       Comma-separated reasoning effort(s): high (default), medium, low, 25, 50, 75, 100, off
+                        (e.g. --effort high,50,25). Passes chat_template_kwargs for vLLM + top-level for sushi.
+  --endpoint <url>      Evaluate an already-running OpenAI-compatible endpoint (e.g. http://127.0.0.1:18092)
+                        without starting or stopping a local server
+  --arm-label <name>    Arm label prefix when using --endpoint (default: endpoint)
+  --concurrency <N>     Parallel request concurrency override (default: 4 for --endpoint, auto for vllm)
   --backend <mode>      auto (default: sushi on macOS arm64, vllm on Linux CUDA), sushi, or vllm
   --workers <N>         Sushi servers on Mac (default: 1 for full uncontended Metal bandwidth)
   --shard <k/N>         Run shard k of N across multiple standalone machines (e.g. --shard 1/2)
@@ -99,6 +109,10 @@ while [ $# -gt 0 ]; do
     --suite)      SUITE="$2"; shift 2 ;;
     --cd)         CD_MODE="$2"; shift 2 ;;
     --omega)      OMEGA="$2"; shift 2 ;;
+    --effort)     EFFORT_LIST="$2"; shift 2 ;;
+    --endpoint)   ENDPOINT="$2"; shift 2 ;;
+    --arm-label)  ARM_LABEL="$2"; shift 2 ;;
+    --concurrency) CONCURRENCY_ARG="$2"; shift 2 ;;
     --backend)    BACKEND="$2"; shift 2 ;;
     --workers)    WORKERS="$2"; shift 2 ;;
     --shard)      SHARD="$2"; shift 2 ;;
@@ -194,12 +208,14 @@ if [ "$(uname -s)" = "Darwin" ]; then
   export TMPDIR="/tmp"
 fi
 
-# Prefer existing active vLLM/Ray venv when running vLLM backend, else create/use $KIT_DIR/.venv
+# Prefer existing active vLLM/Ray venv when running vLLM backend; --endpoint needs only stdlib python3
 VENV="$KIT_DIR/.venv"
 if [ -n "${VIRTUAL_ENV:-}" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then
   PY="$VIRTUAL_ENV/bin/python"
 elif [ -x "$VENV/bin/python" ]; then
   PY="$VENV/bin/python"
+elif [ -n "$ENDPOINT" ]; then
+  PY="$(command -v python3)"
 else
   log "Creating local Python venv at $VENV..."
   if command -v uv >/dev/null 2>&1; then
@@ -210,7 +226,7 @@ else
   PY="$VENV/bin/python"
 fi
 
-# ---- 3. Resolve checkpoint (auto: v41-000060 > r5a-000300 > r5a-000250 > r4bp-000200) ----
+# ---- 3. Resolve checkpoint (skipped when --endpoint targets an already-running server) ----
 resolve_ckpt() {
   local arg="$1"
   if [ -d "$arg" ] && [ -f "$arg/loop.json" ]; then echo "$arg"; return 0; fi
@@ -220,7 +236,7 @@ resolve_ckpt() {
     v41|v4.1|v41-60|60) cands=("v41-000060") ;;
     r5a-300|r5-300|300) cands=("r5a-000300" "step-000300") ;;
     r5a-250|r5-250|250) cands=("r5a-000250" "step-000250") ;;
-    r4bp-200|r4-200)    cands=("r4bp-000200") ;;
+    r4bp-200|r4-200)    cands=("r4bp-200" "r4bp-000200") ;;
     *)                  cands=("$arg") ;;
   esac
   for c in "${cands[@]}"; do
@@ -229,14 +245,34 @@ resolve_ckpt() {
   return 1
 }
 
-CKPT_DIR="$(resolve_ckpt "$CKPT_ARG" || true)"
-if [ -z "$CKPT_DIR" ] || [ ! -f "$CKPT_DIR/loop.json" ]; then
-  echo "FATAL: could not find loop adapter checkpoint for '--ckpt $CKPT_ARG' in $KIT_DIR/adapters/" >&2
-  echo "       Please unpack the full release kit from: $RELEASE_URL" >&2
-  exit 2
+IFS=',' read -r -a _RAW_EFFORTS <<< "$EFFORT_LIST"
+EFFORTS=()
+for _e in "${_RAW_EFFORTS[@]}"; do
+  _e="${_e#"${_e%%[![:space:]]*}"}"
+  _e="${_e%"${_e##*[![:space:]]}"}"
+  [ -n "$_e" ] && EFFORTS+=("$_e")
+done
+[ "${#EFFORTS[@]}" -gt 0 ] || EFFORTS=("high")
+USE_EFFORT_SUFFIX=0
+if [ "${#EFFORTS[@]}" -gt 1 ] || [ "${EFFORTS[0]}" != "high" ]; then
+  USE_EFFORT_SUFFIX=1
 fi
-CKPT_NAME="$(basename "$CKPT_DIR")"
-log "Using loop checkpoint: $CKPT_NAME ($CKPT_DIR)"
+
+if [ -n "$ENDPOINT" ]; then
+  CKPT_DIR=""
+  CKPT_NAME="${ARM_LABEL:-endpoint}"
+  BACKEND="endpoint"
+  log "Using live endpoint: $ENDPOINT (arm_label=$CKPT_NAME, efforts=${EFFORTS[*]})"
+else
+  CKPT_DIR="$(resolve_ckpt "$CKPT_ARG" || true)"
+  if [ -z "$CKPT_DIR" ] || [ ! -f "$CKPT_DIR/loop.json" ]; then
+    echo "FATAL: could not find loop adapter checkpoint for '--ckpt $CKPT_ARG' in $KIT_DIR/adapters/" >&2
+    echo "       Please unpack the full release kit from: $RELEASE_URL" >&2
+    exit 2
+  fi
+  CKPT_NAME="$(basename "$CKPT_DIR")"
+  log "Using loop checkpoint: $CKPT_NAME ($CKPT_DIR, efforts=${EFFORTS[*]})"
+fi
 
 # ---- 4. Auto-detect OS / hardware / backend ----
 OS_NAME="$(uname -s)"
@@ -288,7 +324,11 @@ for d in "${DEPTHS[@]}"; do
   esac
 done
 
-log "Grid cells (${#CELLS[@]}): ${CELLS[*]} | suite=$SUITE ($ACTIVE_IDS_FILE) | backend=$BACKEND"
+if [ "$BACKEND" = "endpoint" ]; then
+  log "Live endpoint mode: $ENDPOINT | efforts=${EFFORTS[*]} | suite=$SUITE ($ACTIVE_IDS_FILE)"
+else
+  log "Grid cells (${#CELLS[@]}): ${CELLS[*]} | suite=$SUITE ($ACTIVE_IDS_FILE) | backend=$BACKEND"
+fi
 
 pick_free_port() {
   local base=$1 p
@@ -400,9 +440,44 @@ PY
 }
 
 # ==============================================================================
+# BACKEND 0: Already-Running OpenAI-Compatible Endpoint (--endpoint <url>)
+# ==============================================================================
+if [ "$BACKEND" = "endpoint" ]; then
+  EP_CONC="${CONCURRENCY_ARG:-4}"
+  EP_URL="${ENDPOINT%/}"
+  API_BASE_FLAG=()
+  if [[ "$EP_URL" == */v1 ]]; then
+    API_BASE_FLAG=(--api-base)
+  fi
+  for eff in "${EFFORTS[@]}"; do
+    eff_tag=""
+    [ "$USE_EFFORT_SUFFIX" = "1" ] && eff_tag="_e${eff}"
+    arm_name="${CKPT_NAME}${eff_tag}${SHARD_TAG}"
+    out_dir="$OUT_ROOT/$arm_name"
+    mkdir -p "$out_dir"
+    log "Evaluating live endpoint $EP_URL [$arm_name] (effort=$eff, suite=$SUITE, concurrency=$EP_CONC)..."
+    t0=$(date +%s)
+    "$PY" "$LCB_EVAL" --server "$EP_URL" ${API_BASE_FLAG[@]+"${API_BASE_FLAG[@]}"} --problems "$PROBS" --ids "$ACTIVE_IDS_FILE" \
+      --arm "$arm_name" --effort "$eff" --max-tokens "$MAX_TOKENS" --concurrency "$EP_CONC" \
+      --request-timeout 10800 --retries 2 --out "$out_dir"
+    rc=$?
+    if [ "$rc" = 3 ]; then
+      log "Retrying incomplete items for $arm_name..."
+      "$PY" "$LCB_EVAL" --server "$EP_URL" ${API_BASE_FLAG[@]+"${API_BASE_FLAG[@]}"} --problems "$PROBS" --ids "$ACTIVE_IDS_FILE" \
+        --arm "$arm_name" --effort "$eff" --max-tokens "$MAX_TOKENS" --concurrency "$EP_CONC" \
+        --request-timeout 10800 --retries 2 --out "$out_dir"
+      rc=$?
+    fi
+    wall=$(( $(date +%s) - t0 ))
+    "$PY" -c 'import json,sys; print(json.dumps({"batch_wall_s": int(sys.argv[1]), "effort": sys.argv[2], "endpoint": sys.argv[3]}))' "$wall" "$eff" "$EP_URL" > "$out_dir/batch_meta.json"
+    log "Finished $arm_name in ${wall}s (rc=$rc)"
+    summarize_progress
+  done
+
+# ==============================================================================
 # BACKEND A: macOS Apple Silicon `sushi` (M3 Ultra 512 GB / M-series Mac)
 # ==============================================================================
-if [ "$BACKEND" = "sushi" ]; then
+elif [ "$BACKEND" = "sushi" ]; then
   # Clear browser quarantine xattrs on bundled Mach-O binaries & dylibs if downloaded via Safari/Chrome
   xattr -dr com.apple.quarantine "$KIT_DIR/bin/darwin-arm64" 2>/dev/null || true
 
@@ -522,23 +597,32 @@ PY
       return 1
     fi
 
-    local t0=$(date +%s)
-    "$PY" "$LCB_EVAL" --server "http://127.0.0.1:$port" --problems "$PROBS" --ids "$ACTIVE_IDS_FILE" \
-      --arm "$arm_name" --effort high --max-tokens "$MAX_TOKENS" --retries 3 --out "$out_dir"
-    local rc=$?
-    if [ "$rc" = 3 ] && kill -0 "$spid" 2>/dev/null; then
-      log "[port $port] Retrying transient incomplete items in $arm_name..."
+    local worst_rc=0
+    for eff in "${EFFORTS[@]}"; do
+      local eff_tag=""
+      [ "$USE_EFFORT_SUFFIX" = "1" ] && eff_tag="_e${eff}"
+      local eff_arm="${arm_name}${eff_tag}"
+      local eff_dir="$OUT_ROOT/$eff_arm"
+      mkdir -p "$eff_dir"
+      local t0=$(date +%s)
       "$PY" "$LCB_EVAL" --server "http://127.0.0.1:$port" --problems "$PROBS" --ids "$ACTIVE_IDS_FILE" \
-        --arm "$arm_name" --effort high --max-tokens "$MAX_TOKENS" --retries 2 --out "$out_dir"
-      rc=$?
-    fi
-    local wall=$(( $(date +%s) - t0 ))
-    echo "{\"batch_wall_s\": $wall}" > "$out_dir/batch_meta.json"
+        --arm "$eff_arm" --effort "$eff" --max-tokens "$MAX_TOKENS" --retries 3 --out "$eff_dir"
+      local rc=$?
+      if [ "$rc" = 3 ] && kill -0 "$spid" 2>/dev/null; then
+        log "[port $port] Retrying transient incomplete items in $eff_arm..."
+        "$PY" "$LCB_EVAL" --server "http://127.0.0.1:$port" --problems "$PROBS" --ids "$ACTIVE_IDS_FILE" \
+          --arm "$eff_arm" --effort "$eff" --max-tokens "$MAX_TOKENS" --retries 2 --out "$eff_dir"
+        rc=$?
+      fi
+      [ "$rc" -ne 0 ] && worst_rc=$rc
+      local wall=$(( $(date +%s) - t0 ))
+      "$PY" -c 'import json,sys; print(json.dumps({"batch_wall_s": int(sys.argv[1]), "effort": sys.argv[2]}))' "$wall" "$eff" > "$eff_dir/batch_meta.json"
+      log "[port $port] Finished $eff_arm in ${wall}s (rc=$rc)"
+    done
 
     kill -TERM "$spid" 2>/dev/null || true
     wait "$spid" 2>/dev/null || true
-    log "[port $port] Finished $arm_name in ${wall}s (rc=$rc)"
-    return $rc
+    return $worst_rc
   }
 
   idx=0
@@ -694,19 +778,29 @@ PY
       log "Verified all $bound_cnt/$VLLM_TP TP ranks bound dsv41_loop (depth=$d, omega=$om)!"
     fi
 
-    t0=$(date +%s)
-    "$PY" "$LCB_EVAL" --server "http://127.0.0.1:$port" --problems "$PROBS" --ids "$ACTIVE_IDS_FILE" \
-      --arm "$arm_name" --effort high --max-tokens "$MAX_TOKENS" --concurrency "$VLLM_CONC" \
-      --request-timeout 10800 --retries 2 --out "$out_dir"
-    rc=$?
-    if [ "$rc" = 3 ] && kill -0 "$spid" 2>/dev/null; then
-      log "Retrying incomplete items for $arm_name..."
+    [ -n "$CONCURRENCY_ARG" ] && VLLM_CONC="$CONCURRENCY_ARG"
+    for eff in "${EFFORTS[@]}"; do
+      eff_tag=""
+      [ "$USE_EFFORT_SUFFIX" = "1" ] && eff_tag="_e${eff}"
+      eff_arm="${arm_name}${eff_tag}"
+      eff_dir="$OUT_ROOT/$eff_arm"
+      mkdir -p "$eff_dir"
+      t0=$(date +%s)
       "$PY" "$LCB_EVAL" --server "http://127.0.0.1:$port" --problems "$PROBS" --ids "$ACTIVE_IDS_FILE" \
-        --arm "$arm_name" --effort high --max-tokens "$MAX_TOKENS" --concurrency "$VLLM_CONC" \
-        --request-timeout 10800 --retries 2 --out "$out_dir"
-    fi
-    wall=$(( $(date +%s) - t0 ))
-    echo "{\"batch_wall_s\": $wall}" > "$out_dir/batch_meta.json"
+        --arm "$eff_arm" --effort "$eff" --max-tokens "$MAX_TOKENS" --concurrency "$VLLM_CONC" \
+        --request-timeout 10800 --retries 2 --out "$eff_dir"
+      rc=$?
+      if [ "$rc" = 3 ] && kill -0 "$spid" 2>/dev/null; then
+        log "Retrying incomplete items for $eff_arm..."
+        "$PY" "$LCB_EVAL" --server "http://127.0.0.1:$port" --problems "$PROBS" --ids "$ACTIVE_IDS_FILE" \
+          --arm "$eff_arm" --effort "$eff" --max-tokens "$MAX_TOKENS" --concurrency "$VLLM_CONC" \
+          --request-timeout 10800 --retries 2 --out "$eff_dir"
+        rc=$?
+      fi
+      wall=$(( $(date +%s) - t0 ))
+      "$PY" -c 'import json,sys; print(json.dumps({"batch_wall_s": int(sys.argv[1]), "effort": sys.argv[2]}))' "$wall" "$eff" > "$eff_dir/batch_meta.json"
+      log "Finished $eff_arm in ${wall}s (rc=$rc)"
+    done
 
     kill -TERM "$spid" 2>/dev/null || true
     for _ in $(seq 1 20); do kill -0 "$spid" 2>/dev/null || break; sleep 1; done
