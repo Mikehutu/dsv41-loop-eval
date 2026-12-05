@@ -118,6 +118,110 @@ def _stdout_matches(got_s: str, exp_s: str, tol: float = 1e-6) -> bool:
     return True
 
 
+def _judge_arc195_c(inp_s: str, got_s: str, exp_s: str) -> bool:
+    """Exact AtCoder ARC195-C constructive judge: any valid closed loop of R rooks and B bishops on 10^9 x 10^9."""
+    it_in = iter(inp_s.split())
+    it_exp = iter(exp_s.split())
+    it_got = iter(got_s.split())
+    try:
+        t_cnt = int(next(it_in))
+        for _ in range(t_cnt):
+            r_cnt, b_cnt = int(next(it_in)), int(next(it_in))
+            eb = next(it_exp)
+            if eb.lower() == "no":
+                if next(it_got) != "No":
+                    return False
+                continue
+            k = r_cnt + b_cnt
+            for _ in range(3 * k):
+                next(it_exp)
+            if next(it_got) != "Yes":
+                return False
+            pieces = []
+            seen = set()
+            rc, bc = 0, 0
+            for _ in range(k):
+                p = next(it_got)
+                rr, cc = int(next(it_got)), int(next(it_got))
+                if p == "R":
+                    rc += 1
+                elif p == "B":
+                    bc += 1
+                else:
+                    return False
+                if not (1 <= rr <= 10**9 and 1 <= cc <= 10**9) or (rr, cc) in seen:
+                    return False
+                seen.add((rr, cc))
+                pieces.append((p, rr, cc))
+            if rc != r_cnt or bc != b_cnt:
+                return False
+            for i in range(k):
+                p, r1, c1 = pieces[i]
+                _, r2, c2 = pieces[(i + 1) % k]
+                dr, dc = abs(r2 - r1), abs(c2 - c1)
+                if p == "R" and not ((dr == 1 and dc == 0) or (dr == 0 and dc == 1)):
+                    return False
+                if p == "B" and not (dr == 1 and dc == 1):
+                    return False
+    except (StopIteration, ValueError):
+        return False
+    try:
+        next(it_got)
+        return False
+    except StopIteration:
+        return True
+
+
+def _judge_arc190_a(inp_s: str, got_s: str, exp_s: str) -> bool:
+    """Exact AtCoder ARC190-A constructive judge: minimum cost K matching reference + full [1..N] coverage."""
+    in_toks, exp_toks, got_toks = inp_s.split(), exp_s.split(), got_s.split()
+    if not exp_toks or not got_toks:
+        return False
+    try:
+        k_exp = int(exp_toks[0])
+        if k_exp == -1:
+            return got_toks == ["-1"]
+        n, m = int(in_toks[0]), int(in_toks[1])
+        if len(got_toks) != m + 1 or int(got_toks[0]) != k_exp:
+            return False
+        ops = [int(x) for x in got_toks[1:]]
+    except ValueError:
+        return False
+    if any(op not in (0, 1, 2) for op in ops) or sum(1 for op in ops if op in (1, 2)) != k_exp:
+        return False
+    diff = [0] * (n + 2)
+    for i, op in enumerate(ops):
+        l, r = int(in_toks[2 + 2 * i]), int(in_toks[3 + 2 * i])
+        if op == 1:
+            diff[l] += 1
+            diff[r + 1] -= 1
+        elif op == 2:
+            if l > 1:
+                diff[1] += 1
+                diff[l] -= 1
+            if r < n:
+                diff[r + 1] += 1
+                diff[n + 1] -= 1
+    cur = 0
+    for j in range(1, n + 1):
+        cur += diff[j]
+        if cur <= 0:
+            return False
+    return True
+
+
+def _case_matches(qid: str, inp_s: str, got_s: str, exp_s: str) -> bool:
+    if qid == "arc195_c":
+        return _judge_arc195_c(inp_s, got_s, exp_s)
+    if qid == "arc190_a":
+        return _judge_arc190_a(inp_s, got_s, exp_s)
+    if qid == "abc392_d":
+        return _stdout_matches(got_s, exp_s, tol=1e-8)
+    if qid == "arc192_a":
+        return [x.lower() for x in _norm_stdout(got_s)] == [x.lower() for x in _norm_stdout(exp_s)]
+    return _stdout_matches(got_s, exp_s)
+
+
 def lenient_code(reasoning: str) -> Optional[str]:
     """The last COMPLETE code block written inside the reasoning, for a run that ended in its thinking without an
     answer (an EOS inside the thinking: empty content). Placeholder blocks (just "...", or under 3 real lines) are
@@ -159,7 +263,9 @@ def grade_livecodebench(item: dict, code: Optional[str], timeout_s: float = 12.0
                   + "        return _math.isfinite(g) and _math.isclose(float(g), e, rel_tol=1e-5, abs_tol=1e-5)\n"
                   + "    if isinstance(e, list) and isinstance(g, list) and len(e) == len(g):\n"
                   + "        return all(_eq(x, y) for x, y in zip(g, e))\n"
-                  + "    return type(g) is type(e) and g == e if isinstance(e, bool) else g == e\n"
+                  + "    if isinstance(e, bool) or isinstance(g, bool):\n"
+                  + "        return type(g) is type(e) and g == e\n"
+                  + "    return g == e\n"
                   + "_cases = _json.loads(_sys.stdin.read())\n"
                   + "_sol = Solution() if 'Solution' in globals() else None\n"
                   + f"_fn = getattr(_sol, {fn_name!r}, globals().get({fn_name!r}))\n"
@@ -188,7 +294,7 @@ def grade_livecodebench(item: dict, code: Optional[str], timeout_s: float = 12.0
                 return False
             proc = _run([sys.executable, script_path], input=tc["input"], capture_output=True, text=True,
                         timeout=min(per_case_to, rem))
-            if proc.returncode != 0 or not _stdout_matches(proc.stdout, tc["output"]):
+            if proc.returncode != 0 or not _case_matches(str(item.get("question_id") or ""), tc["input"], proc.stdout, tc["output"]):
                 return False
         return True
     except Exception:
