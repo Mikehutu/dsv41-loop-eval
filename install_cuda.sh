@@ -175,13 +175,16 @@ done
 MODEL="\${HF_MODEL_DIR:-$MODEL_TARGET}"
 PORT="\${PORT:-8000}"
 TP_SIZE="\${TP:-$TP}"
-case "\$TP_SIZE" in
-  1|2|4|8) ;;
-  *)
-    echo "[dsv41-vllm-serve] ERROR: TP=\$TP_SIZE is not supported: the dsv41_loop plugin only works at tensor-parallel size 1, 2, 4 or 8." >&2
-    exit 2
-    ;;
-esac
+# Only the looped arms bind adapter weights; a stock serve (depth 1, no control arm) is not restricted.
+if [ "\$DSV41_LOOP_DEPTH" != "1" ] || { [ -n "\${DSV41_LOOP_CONTROL_T1:-}" ] && [ "\$DSV41_LOOP_CONTROL_T1" != "0" ]; }; then
+  case "\$TP_SIZE" in
+    1|2|4|8) ;;
+    *)
+      echo "[dsv41-vllm-serve] ERROR: TP=\$TP_SIZE is not supported: the dsv41_loop plugin only works at tensor-parallel size 1, 2, 4 or 8." >&2
+      exit 2
+      ;;
+  esac
+fi
 # JSON defaults live in single-quoted variables: a literal {...} inside \${VAR:-...} ends the expansion at its first }
 DEFAULT_ENGRAM='$DEFAULT_ENGRAM'
 DEFAULT_COMP_CFG='{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY"}'
