@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Optional
 
 REASONING_TAIL = 3000  # chars of reasoning kept per result
-CODE_BLOCK_RE = re.compile(r"```(?:python)?\s*\n(.*?)```", re.DOTALL)
+CODE_BLOCK_RE = re.compile(r"```(?i:python3?|py)?\s*\n(.*?)```", re.DOTALL)  # fence tags: none, python, python3, py
 LCB_IMPORTS = (
     "from typing import *\n"
     "import math, sys, os, re, json, bisect, heapq, collections, itertools, functools\n"
