@@ -159,11 +159,11 @@ unset PYTORCH_CUDA_ALLOC_CONF
 export VLLM_RAY_EXTRA_ENV_VAR_PREFIXES_TO_COPY="DSV41_LOOP_,CUDA_,NCCL_,GLOO_,TP_,TORCH_,FLASHINFER_"
 export VLLM_RAY_EXTRA_ENV_VARS_TO_COPY="DSV41_LOOP_DIR,DSV41_LOOP_DEPTH,DSV41_LOOP_ZERO,DSV41_LOOP_CD_OMEGA,DSV41_LOOP_CD_REF,DSV41_LOOP_ANCHOR_ONLY,DSV41_LOOP_CONTROL_T1,DSV41_LOOP_DISABLE_LORA,CUDA_HOME,CUDA_PATH,LIBRARY_PATH,LD_LIBRARY_PATH,PATH"
 
-# Precedence: LOOP_* given to this launcher > DSV41_LOOP_* already exported in the shell > installer default.
-export DSV41_LOOP_DIR="\${LOOP_CKPT:-\${DSV41_LOOP_DIR:-$REPO_DIR}}"
-export DSV41_LOOP_DEPTH="\${LOOP_DEPTH:-\${DSV41_LOOP_DEPTH:-3}}"
-export DSV41_LOOP_CD_OMEGA="\${LOOP_CD_OMEGA:-\${DSV41_LOOP_CD_OMEGA:-0.3}}"
-export DSV41_LOOP_CD_REF="\${LOOP_CD_REF:-\${DSV41_LOOP_CD_REF:-prev}}"
+# Precedence: DSV41_LOOP_* already exported in the shell > LOOP_* given to this launcher > installer default.
+export DSV41_LOOP_DIR="\${DSV41_LOOP_DIR:-\${LOOP_CKPT:-$REPO_DIR}}"
+export DSV41_LOOP_DEPTH="\${DSV41_LOOP_DEPTH:-\${LOOP_DEPTH:-3}}"
+export DSV41_LOOP_CD_OMEGA="\${DSV41_LOOP_CD_OMEGA:-\${LOOP_CD_OMEGA:-0.3}}"
+export DSV41_LOOP_CD_REF="\${DSV41_LOOP_CD_REF:-\${LOOP_CD_REF:-prev}}"
 # Ablation flags are read by the plugin straight from the environment; say so when one is inherited from the shell.
 for abl in DSV41_LOOP_CONTROL_T1 DSV41_LOOP_ANCHOR_ONLY; do
   if [ -n "\${!abl:-}" ] && [ "\${!abl}" != "0" ]; then
